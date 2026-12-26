@@ -1,39 +1,39 @@
 using UnityEngine;
 using UnityEngine.AI;
 
-// The castle guard. He is always in one of two states:
-//   Patrol = walk from waypoint to waypoint round the museum
-//   Chase  = run to where he last saw the player
 public class GuardAI : MonoBehaviour
 {
     public enum State { Patrol, Chase }
 
     [Header("Patrol")]
     public Transform[] waypoints;
-    public float patrolSpeed = 2.2f;       // slower than the player's walk (3.5)
-    public int lookEvery = 4;              // he stops to look around at every 4th waypoint
-    public float lookTime = 8f;            // for this many seconds (the length of the looking animation)
+    public float patrolSpeed = 2.2f;
+    public int lookEvery = 4;
+    public float lookTime = 8f;
 
     [Header("Chase")]
-    public float chaseSpeed = 5f;          // slower than the player's sprint (6), so run to get away
+    public float chaseSpeed = 5f;
     public float catchDistance = 1.3f;
-    public float giveUpTime = 4f;          // how long he looks around before he gives up (seconds)
+    public float giveUpTime = 4f;
 
     [Header("Senses")]
     public Transform eyes;
-    public float viewDistance = 16f;            // how far he sees in front of him
+    public float viewDistance = 16f;
     public float viewAngle = 90f;
-    public float crouchViewMultiplier = 0.6f;   // he sees a crouching player from only 60% of that distance
-    public float closeRange = 6f;               // this close, he also sees you at his sides
+    public float crouchViewMultiplier = 0.6f;
+    public float closeRange = 6f;
     public float closeViewAngle = 200f;
-    public float hearingRange = 4f;             // he hears you sprinting this close, even behind him
+    public float hearingRange = 4f;
 
     [Header("Look")]
-    public Animator animator;                   // found by itself in Start
+    public Animator animator;
+
+    [Header("Sound")]
+    public AudioSource heyShout;
 
     public State state = State.Patrol;
 
-    NavMeshAgent agent;            // finds the way and walks round walls for us
+    NavMeshAgent agent;
     PlayerController player;
     int waypointIndex;
     float waitTimer;
@@ -54,10 +54,9 @@ public class GuardAI : MonoBehaviour
 
     void Update()
     {
-        if (Time.timeScale == 0f) return;   // the game is paused or over
-        if (GameManager.Instance.isCaught) return;   // he is busy punching
+        if (Time.timeScale == 0f) return;
+        if (GameManager.Instance.isCaught) return;
 
-        // Tell the animation how fast he moves: 0 = look around, 2.2 = walk, 5 = run
         if (animator != null)
         {
             animator.SetFloat("Speed", agent.velocity.magnitude, 0.15f, Time.deltaTime);
@@ -72,8 +71,6 @@ public class GuardAI : MonoBehaviour
             Chase();
         }
     }
-
-    // ---------- Patrol ----------
 
     void StartPatrol()
     {
@@ -93,23 +90,19 @@ public class GuardAI : MonoBehaviour
 
         if (HasArrived(0.5f))
         {
-            // Waypoints 0, 4, 8 and 12 are looking spots (% gives what is left over after dividing)
             float waitTime = 0f;
             if (waypointIndex % lookEvery == 0) waitTime = lookTime;
 
-            // Wait, then walk to the next waypoint
             waitTimer += Time.deltaTime;
             if (waitTimer >= waitTime)
             {
                 waitTimer = 0f;
                 waypointIndex++;
-                if (waypointIndex >= waypoints.Length) waypointIndex = 0;   // back to the first one
+                if (waypointIndex >= waypoints.Length) waypointIndex = 0;
                 agent.SetDestination(waypoints[waypointIndex].position);
             }
         }
     }
-
-    // ---------- Chase ----------
 
     void StartChase()
     {
@@ -118,6 +111,7 @@ public class GuardAI : MonoBehaviour
         lostTimer = 0f;
         lastSeenPosition = player.transform.position;
         HUD.Instance.ShowMessage("You've been spotted! Run!", 2f);
+        heyShout.Play();
     }
 
     void Chase()
@@ -127,18 +121,16 @@ public class GuardAI : MonoBehaviour
             lastSeenPosition = player.transform.position;
             lostTimer = 0f;
 
-            // Close enough to catch the player? (y = 0 so height doesn't matter)
             Vector3 toPlayer = player.transform.position - transform.position;
             toPlayer.y = 0f;
             if (toPlayer.magnitude < catchDistance)
             {
-                GameManager.Instance.PlayerCaught();
+                GameManager.Instance.PlayerCaught(this);
                 return;
             }
         }
         else if (HasArrived(1f))
         {
-            // He is where he last saw the player, but nobody is here
             lostTimer += Time.deltaTime;
             if (lostTimer > giveUpTime)
             {
@@ -150,7 +142,6 @@ public class GuardAI : MonoBehaviour
         agent.SetDestination(lastSeenPosition);
     }
 
-    // Called by a Scanner when the laser touches the player: run to that spot
     public void Alert(Vector3 position)
     {
         if (state == State.Patrol) StartChase();
@@ -158,9 +149,6 @@ public class GuardAI : MonoBehaviour
         lostTimer = 0f;
     }
 
-    // ---------- Helpers ----------
-
-    // Is he this close to the place he is walking to?
     bool HasArrived(float distance)
     {
         return !agent.pathPending && agent.remainingDistance < distance;
@@ -168,10 +156,9 @@ public class GuardAI : MonoBehaviour
 
     bool CanSeePlayer()
     {
-        if (GameManager.Instance.IsPlayerSafe()) return false;   // just respawned
-        if (player.IsHidden()) return false;                     // crouching in a hiding box
+        if (GameManager.Instance.IsPlayerSafe()) return false;
+        if (player.IsHidden()) return false;
 
-        // Look at the player's head, which is lower when they crouch
         float headHeight = 1.4f;
         float viewRange = viewDistance;
         if (player.isCrouching)
@@ -182,17 +169,14 @@ public class GuardAI : MonoBehaviour
 
         Vector3 toPlayer = player.transform.position + Vector3.up * headHeight - eyes.position;
         float distance = toPlayer.magnitude;
-        float angle = Vector3.Angle(transform.forward, toPlayer);   // 0 = straight in front of him
+        float angle = Vector3.Angle(transform.forward, toPlayer);
 
-        // Hearing
         if (player.isSprinting && distance < hearingRange) return true;
 
-        // Seeing (half the angle is on his left, half on his right)
         bool inFront = distance < viewRange && angle < viewAngle / 2f;
         bool closeBeside = distance < closeRange && angle < closeViewAngle / 2f;
         if (!inFront && !closeBeside) return false;
 
-        // Draw an invisible line to the player. If it hits something else first, that thing is in the way.
         RaycastHit hit;
         if (Physics.Raycast(eyes.position, toPlayer, out hit, distance, Physics.AllLayers, QueryTriggerInteraction.Ignore))
         {
@@ -201,7 +185,6 @@ public class GuardAI : MonoBehaviour
         return true;
     }
 
-    // Called by the GameManager when he catches the player: stop, face the player and punch
     public void Punch()
     {
         agent.ResetPath();
@@ -213,19 +196,18 @@ public class GuardAI : MonoBehaviour
 
         if (animator != null)
         {
-            animator.CrossFade("Punch", 0.1f);   // blend quickly into the punch animation
+            animator.CrossFade("Punch", 0.1f);
         }
     }
 
-    // Called by the GameManager when the player respawns
     public void ResetGuard()
     {
-        agent.Warp(startPosition);   // Warp = teleport for a NavMeshAgent
+        agent.Warp(startPosition);
         transform.rotation = startRotation;
         waypointIndex = 0;
         if (animator != null)
         {
-            animator.Play("Move");   // back to looking, walking and running
+            animator.Play("Move");
         }
         StartPatrol();
     }

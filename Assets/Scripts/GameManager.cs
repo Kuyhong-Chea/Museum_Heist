@@ -2,57 +2,59 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-// The rules of the game: collecting artefacts, losing lives, winning and losing.
 public class GameManager : MonoBehaviour
 {
-    // Lets any script use the GameManager by writing GameManager.Instance
     public static GameManager Instance;
 
     [Header("References")]
     public PlayerController player;
-    public Transform playerSpawn;         // the museum entrance
+    public Transform playerSpawn;
 
     [Header("Rules")]
     public int maxCatches = 3;
-    public float punchTime = 1.2f;        // seconds from the start of the guard's punch until the caught screen
-    public float caughtScreenTime = 2.5f; // how long "YOU'VE BEEN CAUGHT" stays on the screen (seconds)
-    public float respawnSafeTime = 2f;    // seconds after respawning when nothing can catch you
+    public float punchTime = 1.2f;
+    public float punchHitTime = 1f;
+    public float caughtScreenTime = 2.5f;
+    public float respawnSafeTime = 2f;
+    public float escapeTime = 30f;
     public string mainMenuScene = "MainMenu";
 
-    public List<Artefact> stolenArtefacts = new List<Artefact>();   // the player's inventory
+    public List<Artefact> stolenArtefacts = new List<Artefact>();
 
     [HideInInspector] public bool isGameOver = false;
-    [HideInInspector] public bool isCaught = false;   // true during the punch and the caught screen
+    [HideInInspector] public bool isCaught = false;
+    [HideInInspector] public bool isEscaping = false;
 
+    // The guard who caught the player
     [HideInInspector] public GuardAI guard;
 
+    GuardAI[] guards;
     bool isPunching;
     int totalArtefacts;
     int livesLeft;
     float safeTimer;
     float caughtTimer;
+    float escapeTimer;
 
     void Awake()
     {
         Instance = this;
-        Time.timeScale = 1f;   // 1 = normal speed, 0 = frozen
+        Time.timeScale = 1f;
     }
 
     void Start()
     {
-        guard = FindFirstObjectByType<GuardAI>();
+        guards = FindObjectsByType<GuardAI>(FindObjectsSortMode.None);
         totalArtefacts = FindObjectsByType<Artefact>(FindObjectsSortMode.None).Length;
         livesLeft = maxCatches;
 
         HUD.Instance.UpdateLives(livesLeft);
         HUD.Instance.UpdateObjective("Find and steal the " + totalArtefacts + " artefacts. Each room has a riddle.");
-        HUD.Instance.ShowMessage("Sneak in. Dodge the spinning red lasers and avoid the castle guard.", 5f);
+        HUD.Instance.ShowMessage("Sneak in. Dodge the spinning red lasers and avoid the castle guards.", 5f);
     }
 
     void Update()
     {
-        // Caught: first the guard punches, then the caught screen shows, then back to the entrance
-        // (unscaledDeltaTime keeps counting even when the game is frozen)
         if (isCaught)
         {
             caughtTimer -= Time.unscaledDeltaTime;
@@ -75,14 +77,17 @@ public class GameManager : MonoBehaviour
             safeTimer -= Time.deltaTime;
         }
 
-        // If the player ever falls out of the map, put them back (no life lost)
+        if (isEscaping && !isGameOver)
+        {
+            CountDown();
+        }
+
         if (!isGameOver && player.transform.position.y < -20f)
         {
             RespawnPlayer();
         }
     }
 
-    // True while the player is being caught, and for 2 seconds after respawning
     public bool IsPlayerSafe()
     {
         return isCaught || safeTimer > 0f;
@@ -93,18 +98,17 @@ public class GameManager : MonoBehaviour
         return stolenArtefacts.Count >= totalArtefacts;
     }
 
-    // Called by an Artefact when the player takes it
     public void CollectArtefact(Artefact artefact)
     {
         stolenArtefacts.Add(artefact);
+        SoundManager.Instance.PlayCollect();
         HUD.Instance.HideRiddle();
 
         string message = "SUCCESS! You found the " + artefact.artefactName + "!";
 
         if (HasAllArtefacts())
         {
-            HUD.Instance.ShowMessage(message + " That's all " + totalArtefacts + ". Now escape!", 4f);
-            HUD.Instance.UpdateObjective("Escape through the lobby exit!");
+            StartEscape();
         }
         else
         {
@@ -112,29 +116,82 @@ public class GameManager : MonoBehaviour
         }
     }
 
-    // Called by the guard when he catches the player
-    public void PlayerCaught()
+    // The final escape: both guards come, and the player must reach the exit in time
+    void StartEscape()
+    {
+        isEscaping = true;
+        escapeTimer = escapeTime;
+        safeTimer = respawnSafeTime;
+
+        foreach (GuardAI g in guards)
+        {
+            g.Alert(player.transform.position);
+        }
+
+        SoundManager.Instance.PlayAlarm();
+        HUD.Instance.ShowMessage("You have all " + totalArtefacts + "! The guards are coming. Run to the exit!", 4f);
+        HUD.Instance.UpdateObjective("Escape through the lobby exit before time runs out!");
+    }
+
+    void CountDown()
+    {
+        escapeTimer -= Time.deltaTime;
+        HUD.Instance.UpdateTimer(escapeTimer);
+
+        if (escapeTimer <= 0f)
+        {
+            EndGame(false, "Time ran out!\nYou didn't reach the exit. The heist has failed.");
+        }
+    }
+
+    // Lasers and wrong items call this. Only the closest guard comes.
+    public void AlertClosestGuard(Vector3 position)
+    {
+        GuardAI closestGuard = null;
+        float closestDistance = Mathf.Infinity;
+
+        foreach (GuardAI g in guards)
+        {
+            float distance = Vector3.Distance(g.transform.position, position);
+            if (distance < closestDistance)
+            {
+                closestDistance = distance;
+                closestGuard = g;
+            }
+        }
+
+        closestGuard.Alert(position);
+        SoundManager.Instance.PlayAlarm();
+    }
+
+    public void PlayerCaught(GuardAI catcher)
     {
         if (isGameOver || IsPlayerSafe()) return;
 
-        isCaught = true;       // the player can't move now, and looks at the guard
+        isCaught = true;
         isPunching = true;
         caughtTimer = punchTime;
         HUD.Instance.HidePrompt();
+        guard = catcher;
         guard.Punch();
+        SoundManager.Instance.PlayPunch(punchHitTime);
     }
 
-    // The punch has landed: take a life
     void EndPunch()
     {
         isPunching = false;
         livesLeft--;
         HUD.Instance.UpdateLives(livesLeft);
 
-        if (livesLeft <= 0)
+        if (isEscaping)
         {
             isCaught = false;
-            EndGame(false, "The castle guard caught you!\nYou were caught " + maxCatches + " times. The heist has failed.");
+            EndGame(false, "A castle guard caught you during the escape!\nThe heist has failed.");
+        }
+        else if (livesLeft <= 0)
+        {
+            isCaught = false;
+            EndGame(false, "A castle guard caught you!\nYou were caught " + maxCatches + " times. The heist has failed.");
         }
         else
         {
@@ -145,14 +202,15 @@ public class GameManager : MonoBehaviour
     void StartCaughtScreen()
     {
         caughtTimer = caughtScreenTime;
-        Time.timeScale = 0f;   // freeze the game
+        Time.timeScale = 0f;
         HUD.Instance.ShowCaughtScreen(livesLeft);
+        SoundManager.Instance.PlayCaught();
     }
 
     void EndCaughtScreen()
     {
         isCaught = false;
-        Time.timeScale = 1f;   // normal speed again
+        Time.timeScale = 1f;
         HUD.Instance.HideCaughtScreen();
         RespawnPlayer();
     }
@@ -162,10 +220,12 @@ public class GameManager : MonoBehaviour
         player.Teleport(playerSpawn.position + Vector3.up * 0.05f, playerSpawn.rotation);
         safeTimer = respawnSafeTime;
         HUD.Instance.HideRiddle();
-        guard.ResetGuard();
+        foreach (GuardAI g in guards)
+        {
+            g.ResetGuard();
+        }
     }
 
-    // Called by the ExitDoor
     public void TryExit()
     {
         if (isGameOver) return;
@@ -184,22 +244,28 @@ public class GameManager : MonoBehaviour
     void EndGame(bool won, string text)
     {
         isGameOver = true;
-        Time.timeScale = 0f;                       // freeze the game
-        Cursor.lockState = CursorLockMode.None;    // free the mouse so the player can click buttons
+        Time.timeScale = 0f;
+        Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         HUD.Instance.ShowEndScreen(won, text);
-    }
 
-    // ---------- Buttons ----------
+        if (won)
+        {
+            SoundManager.Instance.PlayWin();
+        }
+        else
+        {
+            SoundManager.Instance.PlayLose();
+        }
+    }
 
     public void PlayAgain()
     {
-        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);   // load this scene again
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 
     public void GoToMainMenu()
     {
-        // The menu can only open if it is in Build Settings (Museum > Create Main Menu Scene adds it)
         if (Application.CanStreamedLevelBeLoaded(mainMenuScene))
         {
             SceneManager.LoadScene(mainMenuScene);
@@ -213,6 +279,6 @@ public class GameManager : MonoBehaviour
 
     public void QuitGame()
     {
-        Application.Quit();   // only works in the finished build, not inside the Unity editor
+        Application.Quit();
     }
 }
